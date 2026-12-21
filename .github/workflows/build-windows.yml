@@ -1,0 +1,317 @@
+# CraftLaunch (clnch) を Windows x64 向けにビルドする
+#
+# 前提:
+#   - このリポジトリに clnch のソースが入っている（直下、または clnch-master/ 配下）
+#   - ckit / pyauto は clnch の隣に置く。リポジトリに含まれていなければ
+#     crftwr/ckit, crftwr/pyauto から clone する
+#   - 生成物: clnch_<version>.zip と dist/clnch/ 一式
+#
+# ランナー:
+#   windows-2025 (Windows Server 2025 + Visual Studio 2026/2027)。
+#   windows-latest はこのイメージを指すが、将来動く可能性があるので明示している。
+#
+# PlatformToolset / Windows SDK について:
+#   各 vcxproj は PlatformToolset=v140 (VS2015) / WindowsTargetPlatformVersion=10.0.18362.0 を
+#   指しているが、GitHub のホストランナーにはどちらも入っていない
+#   （windows-2025 の Windows SDK は 10.0.26100.0 のみ）。
+#   そこで実行環境を調べて、入っている中から選んで msbuild のグローバルプロパティで渡す。
+#     1. v143 があれば v143（windows-2025 の VS2026 イメージにも同梱されていることを確認済み）
+#     2. 無ければ v140（プロジェクトの宣言値）があればそれを使う（上書き不要）
+#     3. どちらも無ければ利用可能な中で最新を使う
+#   Windows SDK は入っている中で最新を選ぶ。
+#   手動で固定したい場合は workflow_dispatch の入力 toolset / windows_sdk を指定する。
+#
+# ドキュメント生成 (Doxygen) は失敗してもビルドは続行する。
+
+name: Build Windows x64
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      toolset:
+        description: 'PlatformToolset を強制する (例: v143)。空なら自動検出'
+        required: false
+        default: ''
+      windows_sdk:
+        description: 'WindowsTargetPlatformVersion を強制する (例: 10.0.22621.0)。空なら最新'
+        required: false
+        default: ''
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@v7
+
+      - name: Python 3.13 (x64) を用意
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          architecture: 'x64'
+
+      - name: MSBuild を PATH に追加
+        uses: microsoft/setup-msbuild@v3
+
+      - name: ツールチェーンの状態を表示
+        run: |
+          $ErrorActionPreference = 'Continue'
+          python --version
+          Write-Host "pythonLocation = $env:pythonLocation"
+          Write-Host "--- pythonLocation の中身 ---"
+          Get-ChildItem "$env:pythonLocation" -Name | Sort-Object | Out-String | Write-Host
+          Write-Host "--- 導入済み Windows SDK ---"
+          Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" -Directory -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty Name | Sort-Object | Out-String | Write-Host
+
+      - name: Python のヘッダとインポートライブラリを用意
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $py = $env:pythonLocation
+          $haveHeader = Test-Path "$py\include\Python.h"
+          $haveLib    = Test-Path "$py\libs\python313.lib"
+          Write-Host "include\Python.h    : $haveHeader"
+          Write-Host "libs\python313.lib  : $haveLib"
+
+          if ((-not $haveHeader) -or (-not $haveLib)) {
+            # setup-python の配布物にヘッダ／インポートライブラリが無い場合の保険。
+            # 公式の NuGet パッケージには tools/include と tools/libs が入っている。
+            Write-Host "NuGet の python パッケージから補います"
+            $index = Invoke-RestMethod "https://api.nuget.org/v3-flatcontainer/python/index.json"
+            $ver = $index.versions |
+                   Where-Object { $_ -match '^3\.13\.\d+$' } |
+                   Sort-Object { [version]$_ } -Descending |
+                   Select-Object -First 1
+            if (-not $ver) { throw "NuGet に 3.13 系の python パッケージが見つかりません" }
+            Write-Host "使用する NuGet パッケージ: python $ver"
+
+            $zip = Join-Path $env:RUNNER_TEMP "python.zip"
+            Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/python/$ver/python.$ver.nupkg" -OutFile $zip
+            $extract = Join-Path $env:RUNNER_TEMP "python-nuget"
+            Expand-Archive -Path $zip -DestinationPath $extract -Force
+            Copy-Item "$extract\tools\include" $py -Recurse -Force
+            Copy-Item "$extract\tools\libs"    $py -Recurse -Force
+          }
+
+          if (-not (Test-Path "$py\include\Python.h"))   { throw "Python.h が見つかりません" }
+          if (-not (Test-Path "$py\libs\python313.lib")) { throw "python313.lib が見つかりません" }
+
+      - name: レイアウトを解決し ckit / pyauto を用意
+        id: paths
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $root = $env:GITHUB_WORKSPACE
+          if (Test-Path (Join-Path $root 'clnch-master\main.cpp')) {
+            $clnch = Join-Path $root 'clnch-master'
+          } elseif (Test-Path (Join-Path $root 'main.cpp')) {
+            $clnch = $root
+          } else {
+            throw "clnch のソース (main.cpp) が見つかりません: $root"
+          }
+          $parent = Split-Path $clnch -Parent
+
+          $ckit = $null
+          $pyauto = $null
+          foreach ($n in @('ckit', 'pyauto')) {
+            $found = $null
+            foreach ($candidate in @($n, "$n-master")) {
+              $p = Join-Path $parent $candidate
+              if (Test-Path $p) { $found = $p; break }
+            }
+            if (-not $found) {
+              $found = Join-Path $parent "$n-master"
+              Write-Host "$n が無いので crftwr/$n から clone します"
+              git clone --depth 1 "https://github.com/crftwr/$n.git" $found
+              if ($LASTEXITCODE -ne 0) { throw "git clone に失敗しました: $n" }
+            } else {
+              Write-Host "$n はリポジトリ内の $found を使います"
+            }
+            if ($n -eq 'ckit') { $ckit = $found } else { $pyauto = $found }
+          }
+
+          Write-Host "clnch  : $clnch"
+          Write-Host "parent : $parent"
+          Write-Host "ckit   : $ckit"
+          Write-Host "pyauto : $pyauto"
+
+          "clnch=$clnch"     >> $env:GITHUB_OUTPUT
+          "ckit=$ckit"       >> $env:GITHUB_OUTPUT
+          "pyauto=$pyauto"   >> $env:GITHUB_OUTPUT
+
+      - name: Windows SDK と PlatformToolset を自動検出
+        id: toolchain
+        run: |
+          $ErrorActionPreference = 'Continue'
+
+          # ---- Windows SDK ----
+          $sdk = "${{ github.event.inputs.windows_sdk }}"
+          if (-not $sdk) {
+            $sdk = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" -Directory -ErrorAction SilentlyContinue |
+                   Where-Object { $_.Name -match '^10\.\d+\.\d+\.\d+$' } |
+                   Sort-Object { [version]$_.Name } -Descending |
+                   Select-Object -First 1 -ExpandProperty Name
+          } else {
+            Write-Host "Windows SDK を手動指定: $sdk"
+          }
+          if (-not $sdk) { throw "Windows SDK が見つかりません" }
+
+          # ---- 利用可能な PlatformToolset を集める ----
+          $available = @()
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsRoot = $null
+          if (Test-Path $vswhere) {
+            $vsRoot = & $vswhere -latest -products * -property installationPath 2>$null | Select-Object -First 1
+          }
+          Write-Host "Visual Studio : $vsRoot"
+
+          if ($vsRoot) {
+            # (1) MSBuild が解決できるツールセット名
+            $available += Get-ChildItem "$vsRoot\MSBuild\Microsoft\VC\*\Platforms\x64\PlatformToolsets" -Directory -ErrorAction SilentlyContinue |
+                          Select-Object -ExpandProperty Name
+
+            # (2) MSVC の実体（14.xx）から推定したツールセット名
+            foreach ($d in Get-ChildItem "$vsRoot\VC\Tools\MSVC" -Directory -ErrorAction SilentlyContinue) {
+              $v = $null
+              if ([version]::TryParse($d.Name, [ref]$v)) {
+                if     ($v.Minor -ge 50) { $available += 'v145' }
+                elseif ($v.Minor -ge 30) { $available += 'v143' }
+                elseif ($v.Minor -ge 20) { $available += 'v142' }
+                elseif ($v.Minor -ge 10) { $available += 'v141' }
+                else                     { $available += 'v140' }
+              }
+            }
+          }
+          $available = @($available | Where-Object { $_ -match '^v1\d\d$' } | Sort-Object -Unique)
+          Write-Host "利用可能な PlatformToolset : $($available -join ', ')"
+
+          # ---- 選ぶ ----
+          $forced = "${{ github.event.inputs.toolset }}"
+          $override = $true
+          if ($forced) {
+            $toolset = $forced
+            Write-Host "PlatformToolset を手動指定: $toolset"
+          } elseif ($available -contains 'v143') {
+            $toolset = 'v143'
+          } elseif ($available -contains 'v140') {
+            # プロジェクトの宣言値。上書きしなくてよい。
+            $toolset = 'v140'
+            $override = $false
+          } elseif ($available.Count -gt 0) {
+            $toolset = $available[-1]
+          } else {
+            $toolset = ''
+            $override = $false
+            Write-Warning "PlatformToolset を判定できませんでした。プロジェクトの指定 (v140) をそのまま使います"
+          }
+
+          # ---- msbuild に渡すプロパティを組み立てる ----
+          $parts = @("/p:WindowsTargetPlatformVersion=$sdk")
+          if ($toolset -and $override) { $parts += "/p:PlatformToolset=$toolset" }
+          $props = $parts -join ' '
+
+          Write-Host "Windows SDK      : $sdk"
+          Write-Host "PlatformToolset  : $(if ($toolset) { $toolset } else { '(プロジェクトの指定)' })"
+          Write-Host "msbuild に渡す値 : $props"
+
+          "props=$props"       >> $env:GITHUB_OUTPUT
+          "toolset=$toolset"   >> $env:GITHUB_OUTPUT
+          "sdk=$sdk"           >> $env:GITHUB_OUTPUT
+
+      - name: 依存パッケージを導入
+        run: |
+          $ErrorActionPreference = 'Continue'
+          python -m pip install --upgrade pip
+          python -m pip install pillow docutils pygments
+          if ($LASTEXITCODE -ne 0) { throw "pip install に失敗しました" }
+
+      - name: Doxygen を導入
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $exe = "C:\Program Files\doxygen\bin\doxygen.exe"
+          if (-not (Test-Path $exe)) {
+            Write-Host "Doxygen をインストールします"
+            choco install doxygen.install -y --no-progress
+          }
+          if (-not (Test-Path $exe)) {
+            $found = Get-ChildItem "C:\Program Files*" -Recurse -Filter doxygen.exe -ErrorAction SilentlyContinue |
+                     Select-Object -First 1
+            if ($found) { $exe = $found.FullName }
+          }
+          if (-not (Test-Path $exe)) { throw "doxygen.exe が見つかりません" }
+          Write-Host "doxygen: $exe"
+          & $exe --version
+          $doxygenDir = Split-Path (Split-Path $exe -Parent) -Parent
+          Write-Host "CLNCH_DOXYGEN_DIR = $doxygenDir"
+          "CLNCH_DOXYGEN_DIR=$doxygenDir" >> $env:GITHUB_ENV
+
+      - name: ビルド用の環境変数を設定
+        run: |
+          $ErrorActionPreference = 'Continue'
+          "CLNCH_PYTHON_DIR=$env:pythonLocation" >> $env:GITHUB_ENV
+          "CLNCH_PYTHON_VER=313"                 >> $env:GITHUB_ENV
+
+      - name: ネイティブをビルド (ckitcore / pyautocore / clnch_native / clnch)
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $propArgs = ("${{ steps.toolchain.outputs.props }}").Trim() -split '\s+'
+          Write-Host "msbuild に渡すプロパティ: $($propArgs -join ' ')"
+          $targets = @(
+            @{ name = 'ckitcore';     sln = "${{ steps.paths.outputs.ckit }}\ckitcore\ckitcore.sln" },
+            @{ name = 'pyautocore';   sln = "${{ steps.paths.outputs.pyauto }}\pyauto.sln" },
+            @{ name = 'clnch_native'; sln = "${{ steps.paths.outputs.clnch }}\clnch_native\clnch_native.sln" },
+            @{ name = 'clnch';        sln = "${{ steps.paths.outputs.clnch }}\clnch.sln" }
+          )
+          foreach ($t in $targets) {
+            Write-Host "=========== $($t.name) ==========="
+            msbuild $t.sln /nologo /m /v:minimal /p:Configuration=Release /p:Platform=x64 @propArgs
+            if ($LASTEXITCODE -ne 0) { throw "ビルドに失敗しました: $($t.name)" }
+          }
+
+      - name: ドキュメントを生成 (失敗してもビルドは続行)
+        continue-on-error: true
+        working-directory: ${{ steps.paths.outputs.clnch }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          python makefile.py document
+
+      - name: パッケージを生成
+        working-directory: ${{ steps.paths.outputs.clnch }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          # ドキュメント生成に失敗していても dist が作れるようにしておく
+          New-Item -ItemType Directory -Force doc\html | Out-Null
+          foreach ($action in @('compile', 'copy', 'dist', 'archive')) {
+            Write-Host "=========== makefile.py $action ==========="
+            python makefile.py $action
+            if ($LASTEXITCODE -ne 0) { throw "makefile.py $action に失敗しました" }
+          }
+
+      - name: 生成物を確認
+        working-directory: ${{ steps.paths.outputs.clnch }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Write-Host "--- clnch_*.zip ---"
+          Get-ChildItem clnch_*.zip | Select-Object Name, Length | Out-String | Write-Host
+          Write-Host "--- dist/clnch 直下 ---"
+          Get-ChildItem dist\clnch -Name | Sort-Object | Out-String | Write-Host
+          Write-Host "--- dist/clnch/lib (先頭 40 件) ---"
+          Get-ChildItem dist\clnch\lib -Name | Sort-Object | Select-Object -First 40 | Out-String | Write-Host
+
+      - name: アーティファクトをアップロード
+        uses: actions/upload-artifact@v7
+        with:
+          name: clnch-windows-x64-${{ steps.toolchain.outputs.toolset || 'auto' }}
+          path: |
+            ${{ steps.paths.outputs.clnch }}/dist/clnch
+            ${{ steps.paths.outputs.clnch }}/clnch_*.zip
+          if-no-files-found: error

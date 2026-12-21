@@ -1,0 +1,12 @@
+# macOS のゴミ
+.DS_Store
+._*
+
+# 各プロジェクトの .gitignore では拾えないビルド生成物
+#   clnch-master/makefile.py が python313.dll と clnch_340.zip をここに作る
+python3*.dll
+clnch_*.zip
+
+# Visual Studio のユーザー設定
+*.user
+.vs/
