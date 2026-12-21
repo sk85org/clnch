@@ -214,18 +214,31 @@ jobs:
             Write-Warning "PlatformToolset を判定できませんでした。プロジェクトの指定 (v140) をそのまま使います"
           }
 
+          # ---- Python のルート（vcxproj の PythonRoot を上書きする） ----
+          # 各 vcxproj は c:\Python313 を既定にしているが、ホストランナーの Python は
+          # setup-python が入れた場所にあるので、そのパスを渡す。
+          $pythonRoot = $env:pythonLocation
+          if (-not $pythonRoot) { throw "pythonLocation が設定されていません" }
+
           # ---- msbuild に渡すプロパティを組み立てる ----
-          $parts = @("/p:WindowsTargetPlatformVersion=$sdk")
-          if ($toolset -and $override) { $parts += "/p:PlatformToolset=$toolset" }
+          $parts = @("/p:WindowsTargetPlatformVersion=$sdk", "/p:PythonRoot=$pythonRoot")
+          $toolsetArg = ''
+          if ($toolset -and $override) {
+            $toolsetArg = $toolset
+            $parts += "/p:PlatformToolset=$toolset"
+          }
           $props = $parts -join ' '
 
           Write-Host "Windows SDK      : $sdk"
+          Write-Host "PythonRoot       : $pythonRoot"
           Write-Host "PlatformToolset  : $(if ($toolset) { $toolset } else { '(プロジェクトの指定)' })"
           Write-Host "msbuild に渡す値 : $props"
 
-          "props=$props"       >> $env:GITHUB_OUTPUT
-          "toolset=$toolset"   >> $env:GITHUB_OUTPUT
-          "sdk=$sdk"           >> $env:GITHUB_OUTPUT
+          "props=$props"             >> $env:GITHUB_OUTPUT
+          "toolset=$toolset"         >> $env:GITHUB_OUTPUT
+          "toolsetArg=$toolsetArg"   >> $env:GITHUB_OUTPUT
+          "sdk=$sdk"                 >> $env:GITHUB_OUTPUT
+          "pythonRoot=$pythonRoot"   >> $env:GITHUB_OUTPUT
 
       - name: 依存パッケージを導入
         run: |
@@ -263,8 +276,16 @@ jobs:
       - name: ネイティブをビルド (ckitcore / pyautocore / clnch_native / clnch)
         run: |
           $ErrorActionPreference = 'Continue'
-          $propArgs = ("${{ steps.toolchain.outputs.props }}").Trim() -split '\s+'
+
+          # 空白を含むパスでも壊れないよう、引数は配列のまま msbuild に渡す
+          $propArgs = @(
+            "/p:WindowsTargetPlatformVersion=${{ steps.toolchain.outputs.sdk }}",
+            "/p:PythonRoot=${{ steps.toolchain.outputs.pythonRoot }}"
+          )
+          $toolsetArg = "${{ steps.toolchain.outputs.toolsetArg }}"
+          if ($toolsetArg) { $propArgs += "/p:PlatformToolset=$toolsetArg" }
           Write-Host "msbuild に渡すプロパティ: $($propArgs -join ' ')"
+
           $targets = @(
             @{ name = 'ckitcore';     sln = "${{ steps.paths.outputs.ckit }}\ckitcore\ckitcore.sln" },
             @{ name = 'pyautocore';   sln = "${{ steps.paths.outputs.pyauto }}\pyauto.sln" },
