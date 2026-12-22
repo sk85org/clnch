@@ -8,6 +8,8 @@ from ckit.ckit_const import *
 
 import clnch_misc
 import clnch_native
+import clnch_ini
+import clnch_isearch
 
 
 ## @addtogroup commandline
@@ -21,13 +23,51 @@ class commandline_Launcher:
     def __init__( self, main_window ):
         self.main_window = main_window
         self.command_list = []
+        self.isearch = clnch_isearch.IncrementalSearch()
+
+    ## 入力された文字列からコマンドを探す
+    #
+    #  前方一致を優先し、前方一致が無い場合は部分列一致（短縮形）で探します。
+    #    例: "g"   → Google（前方一致）
+    #        "ggl" → Google（部分列一致）
+    #
+    #  部分列一致は clnch.ini の [MISC] command_loose_match を 0 にすると無効になります。
+    #
+    #  @param key  入力されたコマンド名の部分
+    #  @return     ( コマンド名, コマンド ) のタプルのリスト
+    #
+    def findCommand( self, key ):
+
+        key = key.strip().lower()
+        if not key:
+            return []
+
+        # 前方一致
+        matched = []
+        for name, command in self.command_list:
+            if name.strip().lower().startswith( key ):
+                matched.append( ( name, command ) )
+
+        if matched:
+            return matched
+
+        # 前方一致が無ければ部分列一致（短縮形）
+        if not clnch_ini.getint( "MISC", "command_loose_match", 1 ):
+            return []
+
+        for name, command in self.command_list:
+            # fnmatch は Windows では大小文字を区別しないが、
+            # OS に依存しないようこちらで小文字に揃えておく
+            if self.isearch.fnmatch( name.lower(), key, "inaccurate" ):
+                matched.append( ( name, command ) )
+
+        return matched
 
     def onCandidate( self, update_info ):
 
         basedir = "."
 
         left = update_info.text[ : update_info.selectionLeft() ]
-        left_lower = left.lower()
         pos_arg = left.rfind(";")+1
         arg = left[ pos_arg : ]
         pos_dir = max( arg.rfind("/")+1, arg.rfind("\\")+1 )
@@ -73,10 +113,10 @@ class commandline_Launcher:
             except:
                 pass
 
-        for item in self.command_list:
-            item_lower = item[0].lower()
-            if item_lower.startswith(left_lower):
-                candidate_list.append( item[0] )
+        # コマンド名の部分だけを対象にする（';' 以降はファイルの補完に任せる）
+        if ";" not in left:
+            for name, command in self.findCommand( left ):
+                candidate_list.append( name )
 
         return dirname_list + filename_list + candidate_list
 
@@ -105,10 +145,18 @@ class commandline_Launcher:
             commandline.planCommand( command, info, text )
             commandline.quit()
         
+        # 完全一致を最優先
         for name, command in self.command_list:
             if name.strip().lower() == command_name:
                 found(name, command)
                 return True
+
+        # 無ければ短縮形で探す。一意に決まるときだけ実行する
+        #（複数に当たるときは候補から選ばせる）
+        matched = self.findCommand( command_name )
+        if len(matched)==1:
+            found( *matched[0] )
+            return True
 
         return False
     
