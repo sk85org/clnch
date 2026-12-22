@@ -899,7 +899,15 @@ class MainWindow( ckit.TextWindow ):
         name = clnch_ini.get( "THEME", "name", ckit.default_theme_name )
         default_color = {
         }
-        ckit.setTheme( name, default_color )
+        try:
+            ckit.setTheme( name, default_color )
+        except Exception as e:
+            # テーマの読み込みに失敗しても起動できるように、既定のテーマに戻す。
+            # 例: theme.ini に ASCII 以外の文字があると、Windows のコードページで
+            #     読めずに例外になり、起動しなくなる。
+            print( "failed to load theme [%s] : %s" % ( name, e ) )
+            ckit.setTheme( ckit.default_theme_name, default_color )
+            clnch_ini.set( "THEME", "name", ckit.default_theme_name )
         self.theme_enabled = False
 
     def reloadTheme(self):
