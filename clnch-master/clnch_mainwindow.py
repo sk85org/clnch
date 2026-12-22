@@ -1056,13 +1056,14 @@ class MainWindow( ckit.TextWindow ):
         ]
         
         self.launcher.command_list = [
-            ( "Edit",      self.command.Edit ),
-            ( "History",   self.command.History ),
-            ( "Command",   self.command.CommandList ),
-            ( "Config",    self.command.ConfigMenu ),
-            ( "Reload",    self.command.Reload ),
-            ( "About",     self.command.About ),
-            ( "Quit",      self.command.Quit ),
+            ( "Edit",         self.command.Edit ),
+            ( "History",      self.command.History ),
+            ( "ClearHistory", self.command.ClearHistory ),
+            ( "Command",      self.command.CommandList ),
+            ( "Config",       self.command.ConfigMenu ),
+            ( "Reload",       self.command.Reload ),
+            ( "About",        self.command.About ),
+            ( "Quit",         self.command.Quit ),
         ]
         
         self.loadCommandFromIniFile()
@@ -1662,6 +1663,42 @@ class MainWindow( ckit.TextWindow ):
     #
     def command_RemoveHistory( self, info ):
         self.commandline_edit.removeCandidate()
+
+    ## 履歴を削除する
+    #
+    #  ClearHistory            コマンドの履歴と引数の履歴を削除する
+    #  ClearHistory;command    コマンドの履歴だけを削除する
+    #  ClearHistory;argument   引数の履歴だけを削除する
+    #
+    def command_ClearHistory( self, info ):
+
+        target = info.args[0].strip().lower() if len(info.args)>0 else ""
+
+        if target=="command":
+            name = "コマンドの履歴"
+            message = "コマンドの履歴を全て削除します。よろしいですか？"
+        elif target=="argument":
+            name = "引数の履歴"
+            message = "引数の履歴（検索語など）を全て削除します。よろしいですか？"
+        else:
+            name = "履歴"
+            message = "コマンドの履歴と引数の履歴を全て削除します。よろしいですか？"
+
+        result = clnch_msgbox.popMessageBox( self, clnch_msgbox.MSGBOX_TYPE_YESNO, name + "の削除の確認", message )
+        if result!=clnch_msgbox.MSGBOX_RESULT_YES:
+            return
+
+        if target!="argument":
+            self.commandline_history = []
+            clnch_ini.remove_section( "COMMANDLINE" )
+
+        if target!="command":
+            self.argument_history = {}
+            clnch_ini.remove_section( "ARGHISTORY" )
+
+        clnch_ini.write()
+
+        print( "%sを削除しました。" % (name,) )
 
     ## コマンドのリストを開く
     #
