@@ -153,6 +153,10 @@ class MainWindow( ckit.TextWindow ):
         
         self.quit_requested = False
         
+        # 引数の入力待ち。( command, 表示名, mod ) のタプル。
+        # commandline_Launcher が設定し、次の activeMessageLoop で引数入力画面として使う。
+        self.pending_argument = None
+        
         self.mouse_click_info = None
 
         self.musicplayer = None
@@ -1064,6 +1068,13 @@ class MainWindow( ckit.TextWindow ):
     
     def activeMessageLoop( self, text="", selection=None ):
 
+        # 引数の入力待ちが指定されていれば、引数入力画面を出す
+        if self.pending_argument:
+            pending = self.pending_argument
+            self.pending_argument = None
+            self.argumentMessageLoop( pending )
+            return
+
         def onCandidate( update_info ):
 
             left = update_info.text[ : update_info.selectionLeft() ]
@@ -1155,6 +1166,9 @@ class MainWindow( ckit.TextWindow ):
 
     def inactiveMessageLoop(self):
 
+        # 非アクティブになったら引数の入力待ちは破棄する
+        self.pending_argument = None
+
         inactive_behavior = clnch_ini.get( "MISC", "inactive_behavior", "clock" )
 
         if inactive_behavior=="hide":
@@ -1164,6 +1178,35 @@ class MainWindow( ckit.TextWindow ):
         def checkContinue():
             return not self.active
         self.messageLoop( checkContinue )
+
+    ## 引数の入力画面を出す
+    #
+    #  コマンドラインで引数を省略したときに、コマンド名をタイトルにした空の入力欄を出す。
+    #
+    #  @param pending  ( command, 表示名, mod ) のタプル
+    #
+    def argumentMessageLoop( self, pending ):
+
+        command, name, mod = pending
+
+        def onEnter( commandline, text, enter_mod ):
+
+            info = ckit.CommandInfo()
+            info.args = [ text ]
+            info.mod = mod
+
+            # 履歴にはコマンド全体の形で残す
+            commandline.planCommand( command, info, name + ";" + text )
+            commandline.quit()
+
+            return True
+
+        def onEscape( commandline ):
+            self.resetPos()
+            self.inactivate()
+            return True
+
+        self.commandLine( name, text="", auto_complete=False, enter_handler=onEnter, escape_handler=onEscape )
 
     def topLevelMessageLoop(self):
 

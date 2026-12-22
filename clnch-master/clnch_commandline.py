@@ -86,16 +86,15 @@ class commandline_Launcher:
         
         command_name = args[0].strip().lower()
         
-        def found(command):
+        def found(name, command):
             
             # 引数を取るコマンドを引数なしで実行しようとした場合は、すぐには実行せずに
-            # 引数の入力待ちにする。
-            # 例: "google" で Enter → 入力欄が "google;" になり、検索語の入力を待つ
+            # 引数の入力画面を出す。
+            # 例: "google" で Enter → タイトルが "Google" の空の入力欄が出て、検索語の入力を待つ
             if len(args)==1 and getattr( command, "needs_argument", False ):
-                name_text = args[0].strip()
-                commandline.setText( name_text + ";" )
-                commandline.setSelection( [ len(name_text)+1, len(name_text)+1 ] )
-                commandline.paint()
+                prompt = getattr( command, "prompt", None ) or name
+                self.main_window.pending_argument = ( command, prompt, mod )
+                commandline.quit()
                 return
             
             info = ckit.CommandInfo()
@@ -105,9 +104,9 @@ class commandline_Launcher:
             commandline.planCommand( command, info, text )
             commandline.quit()
         
-        for command in self.command_list:
-            if command[0].strip().lower() == command_name:
-                found(command[1])
+        for name, command in self.command_list:
+            if name.strip().lower() == command_name:
+                found(name, command)
                 return True
 
         return False
