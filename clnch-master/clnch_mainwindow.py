@@ -78,6 +78,8 @@ class MainWindow( ckit.TextWindow ):
         self.commandline_list = []
         self.commandline_history = []
         self.commandLineHistoryLoad()
+        self.argument_history = {}
+        self.argumentHistoryLoad()
         
         # 表示予定のモニターのDPIによってフォントサイズを調整する
         monitor = clnch_ini.getint( "GEOMETRY", "monitor", 0 )
@@ -319,7 +321,7 @@ class MainWindow( ckit.TextWindow ):
     #  コマンド入力欄で任意の文字列の入力を受け付けるための関数です。
     #  コマンドを解釈/実行するのは、このメソッドの呼び出し元の役割です。
     #
-    def commandLine( self, title, text="", selection=None, auto_complete=False, autofix_list=None, update_handler=None, candidate_handler=None, candidate_remove_handler=None, status_handler=None, keydown_handler=None, char_handler=None, enter_handler=None, escape_handler=None ):
+    def commandLine( self, title, text="", selection=None, auto_complete=False, autofix_list=None, update_handler=None, candidate_handler=None, candidate_remove_handler=None, status_handler=None, keydown_handler=None, char_handler=None, enter_handler=None, escape_handler=None, show_candidate=False ):
 
         if title:
             title = " " + title + " "
@@ -558,6 +560,10 @@ class MainWindow( ckit.TextWindow ):
 
         self.paint(PAINT_STATUS_BAR)
 
+        # 候補リストを最初から開いておく（引数の入力画面などで使う）
+        if show_candidate:
+            self.commandline_edit.insertText("")
+
         self.removeKeyMessage()
         def checkContinue():
             return self.active or len(self.commandline_edit.getText())>0
@@ -597,6 +603,86 @@ class MainWindow( ckit.TextWindow ):
             i+=1
         while True:
             if not clnch_ini.remove_option( "COMMANDLINE", "history_%d"%(i,) ) : break
+            i+=1
+
+    #--------------------------------------------------------------------------
+    # 引数の入力画面で使う、コマンドごとの引数の履歴
+
+    ## 引数の履歴に 1 件追加する
+    #
+    #  @param key   コマンド名（小文字）
+    #  @param text  引数
+    #
+    def appendArgumentHistory( self, key, text ):
+
+        text = text.strip()
+        if not text:
+            return
+
+        items = self.argument_history.setdefault( key, [] )
+
+        # 既存にある場合は消す（大文字小文字は区別しない）
+        text_lower = text.lower()
+        for i in range(len(items)):
+            if items[i].lower()==text_lower:
+                del items[i]
+                break
+
+        items.insert( 0, text )
+
+        # 100 件だけ残す
+        if len(items)>100:
+            del items[100:]
+
+    def argumentHistoryLoad(self):
+
+        i=0
+        while True:
+            try:
+                key = clnch_ini.get( "ARGHISTORY", "command_%d"%(i,) )
+            except:
+                break
+
+            items = []
+            j=0
+            while True:
+                try:
+                    items.append( clnch_ini.get( "ARGHISTORY", "command_%d_item_%d"%(i,j) ) )
+                except:
+                    break
+                j+=1
+
+            if items:
+                self.argument_history[key] = items
+
+            i+=1
+
+    def argumentHistorySave(self):
+
+        i=0
+        for key, items in self.argument_history.items():
+
+            clnch_ini.set( "ARGHISTORY", "command_%d"%(i,), key )
+
+            j=0
+            for item in items:
+                clnch_ini.set( "ARGHISTORY", "command_%d_item_%d"%(i,j), item )
+                j+=1
+
+            # 短くなった分の古い項目を消す
+            while True:
+                if not clnch_ini.remove_option( "ARGHISTORY", "command_%d_item_%d"%(i,j) ) : break
+                j+=1
+
+            i+=1
+
+        # 使わなくなった古いコマンドを消す
+        while True:
+            if not clnch_ini.remove_option( "ARGHISTORY", "command_%d"%(i,) ) : break
+            j=0
+            while True:
+                if not clnch_ini.remove_option( "ARGHISTORY", "command_%d_item_%d"%(i,j) ) : break
+                j+=1
             i+=1
 
     def _onActivate( self, active ):
@@ -1001,6 +1087,7 @@ class MainWindow( ckit.TextWindow ):
             clnch_ini.set( "GEOMETRY", "height", str(self.height()) )
 
             self.commandLineHistorySave()
+            self.argumentHistorySave()
             
             self.console_window.saveState()
 
@@ -1189,14 +1276,38 @@ class MainWindow( ckit.TextWindow ):
 
         command, name, mod = pending
 
+        history_key = name.strip().lower()
+
+        def onCandidate( update_info ):
+
+            left = update_info.text[ : update_info.selectionLeft() ]
+            left_lower = left.lower()
+
+            candidate_list = []
+            for item in self.argument_history.get( history_key, [] ):
+                if item.lower().startswith( left_lower ) and not item in candidate_list:
+                    candidate_list.append( item )
+
+            return candidate_list, 0
+
+        def onCandidateRemove( text ):
+            try:
+                self.argument_history[ history_key ].remove( text )
+                return True
+            except ( KeyError, ValueError):
+                pass
+            return False
+
         def onEnter( commandline, text, enter_mod ):
+
+            # 引数はコマンドごとの引数履歴に残す。コマンド全体の履歴には残さない。
+            self.appendArgumentHistory( history_key, text )
 
             info = ckit.CommandInfo()
             info.args = [ text ]
             info.mod = mod
 
-            # 履歴にはコマンド全体の形で残す
-            commandline.planCommand( command, info, name + ";" + text )
+            commandline.planCommand( command, info, None )
             commandline.quit()
 
             return True
@@ -1206,7 +1317,7 @@ class MainWindow( ckit.TextWindow ):
             self.inactivate()
             return True
 
-        self.commandLine( name, text="", auto_complete=False, enter_handler=onEnter, escape_handler=onEscape )
+        self.commandLine( name, text="", auto_complete=False, candidate_handler=onCandidate, candidate_remove_handler=onCandidateRemove, show_candidate=True, enter_handler=onEnter, escape_handler=onEscape )
 
     def topLevelMessageLoop(self):
 
