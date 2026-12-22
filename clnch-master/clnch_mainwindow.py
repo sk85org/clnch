@@ -155,9 +155,13 @@ class MainWindow( ckit.TextWindow ):
         
         self.quit_requested = False
         
-        # 引数の入力待ち。( command, 表示名, mod ) のタプル。
+        # 引数の入力待ち。( command, コマンド名, mod, 入力されていた文字列 ) のタプル。
         # commandline_Launcher が設定し、次の activeMessageLoop で引数入力画面として使う。
         self.pending_argument = None
+
+        # コマンド入力画面に戻るときに、入力済みにしておく文字列。
+        # 引数入力画面で Escape したときに設定され、次の activeMessageLoop で使う。
+        self.pending_command_text = None
         
         self.mouse_click_info = None
 
@@ -1163,6 +1167,12 @@ class MainWindow( ckit.TextWindow ):
             self.argumentMessageLoop( pending )
             return
 
+        # 引数入力画面から戻ってきた場合は、コマンド名を入力済みにする
+        if self.pending_command_text!=None:
+            text = self.pending_command_text
+            selection = [ len(text), len(text) ]
+            self.pending_command_text = None
+
         def onCandidate( update_info ):
 
             left = update_info.text[ : update_info.selectionLeft() ]
@@ -1256,6 +1266,7 @@ class MainWindow( ckit.TextWindow ):
 
         # 非アクティブになったら引数の入力待ちは破棄する
         self.pending_argument = None
+        self.pending_command_text = None
 
         inactive_behavior = clnch_ini.get( "MISC", "inactive_behavior", "clock" )
 
@@ -1271,11 +1282,14 @@ class MainWindow( ckit.TextWindow ):
     #
     #  コマンドラインで引数を省略したときに、コマンド名をタイトルにした空の入力欄を出す。
     #
-    #  @param pending  ( command, 表示名, mod ) のタプル
+    #  @param pending  ( command, コマンド名, mod, 入力されていた文字列 ) のタプル
     #
     def argumentMessageLoop( self, pending ):
 
-        command, name, mod = pending
+        command, name, mod, command_text = pending
+
+        # 入力画面のタイトル。prompt 属性があればそれを使う。
+        prompt = getattr( command, "prompt", None ) or name
 
         history_key = name.strip().lower()
 
@@ -1314,11 +1328,13 @@ class MainWindow( ckit.TextWindow ):
             return True
 
         def onEscape( commandline ):
-            self.resetPos()
-            self.inactivate()
+            # 引数入力画面を閉じて、コマンド入力画面に戻る。
+            # 戻ったときにコマンド名が入力済みになるよう、元の文字列を残しておく。
+            self.pending_command_text = command_text
+            commandline.quit()
             return True
 
-        self.commandLine( name, text="", auto_complete=False, candidate_handler=onCandidate, candidate_remove_handler=onCandidateRemove, show_candidate=True, enter_handler=onEnter, escape_handler=onEscape )
+        self.commandLine( prompt, text="", auto_complete=False, candidate_handler=onCandidate, candidate_remove_handler=onCandidateRemove, show_candidate=True, enter_handler=onEnter, escape_handler=onEscape )
 
     def topLevelMessageLoop(self):
 

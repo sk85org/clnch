@@ -92,8 +92,9 @@ class commandline_Launcher:
             # 引数の入力画面を出す。
             # 例: "google" で Enter → タイトルが "Google" の空の入力欄が出て、検索語の入力を待つ
             if len(args)==1 and getattr( command, "needs_argument", False ):
-                prompt = getattr( command, "prompt", None ) or name
-                self.main_window.pending_argument = ( command, prompt, mod )
+                # ( command, コマンド名, mod, 入力されていた文字列 ) を渡す。
+                # 入力されていた文字列は、引数入力画面で Escape したときに戻すために使う。
+                self.main_window.pending_argument = ( command, name, mod, args[0].strip() )
                 commandline.quit()
                 return
             
