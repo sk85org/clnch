@@ -458,6 +458,9 @@ class MainWindow( ckit.TextWindow ):
                 text = self.commandline_edit.getText()
                 commandline_self.setSelection( [ 0, len(text) ] )
 
+            def closeList(commandline_self):
+                self.commandline_edit.closeList()
+
             def getWindowWidthFromText( commandline_self, text ):
 
                 edit_width = self.getStringWidth(text) + 2
@@ -1264,14 +1267,26 @@ class MainWindow( ckit.TextWindow ):
 
     def inactiveMessageLoop(self):
 
-        # 非アクティブになったら引数の入力待ちは破棄する
-        self.pending_argument = None
-        self.pending_command_text = None
-
         inactive_behavior = clnch_ini.get( "MISC", "inactive_behavior", "clock" )
 
         if inactive_behavior=="hide":
             self.show(False)
+
+        if self.pending_command_text!=None:
+            # 引数入力画面から Escape で戻ってきた場合は、コマンド入力画面に戻すために
+            # ウィンドウをアクティブに戻す。
+            # 引数入力画面を閉じるときにウィンドウが非アクティブになることがあり、
+            # そのままだとコマンド入力画面が出ずにこの非アクティブ画面のままになる。
+            # アクティブになれば messageLoop を抜けて、activeMessageLoop が
+            # pending_command_text を使ってコマンド入力画面を入力済みで出し直す。
+            self.show(True)
+            self.restore()
+            self.foreground()
+            if self.isEnabled():
+                self.activate()
+        else:
+            # 非アクティブになったら引数の入力待ちは破棄する
+            self.pending_argument = None
 
         self.removeKeyMessage()
         def checkContinue():
@@ -1331,6 +1346,9 @@ class MainWindow( ckit.TextWindow ):
             # 引数入力画面を閉じて、コマンド入力画面に戻る。
             # 戻ったときにコマンド名が入力済みになるよう、元の文字列を残しておく。
             self.pending_command_text = command_text
+            # 候補リストを開いたまま画面を閉じるとウィンドウが非アクティブになってしまうため、
+            # Enter のときと同じように先に候補リストを閉じておく。
+            commandline.closeList()
             commandline.quit()
             return True
 
