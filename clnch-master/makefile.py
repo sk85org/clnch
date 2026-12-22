@@ -1,4 +1,4 @@
-import os
+﻿import os
 import sys
 import getopt
 import shutil
@@ -67,6 +67,8 @@ DIST_FILES = {
     "readme.txt" :          "clnch/readme.txt",
     "theme/black" :         "clnch/theme/black",
     "theme/white" :         "clnch/theme/white",
+    "theme/modern-light" :  "clnch/theme/modern-light",
+    "theme/modern-dark" :   "clnch/theme/modern-dark",
     "license" :             "clnch/license",
     "doc/html" :            "clnch/doc",
     "library.zip" :         "clnch/library.zip",
