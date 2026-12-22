@@ -84,9 +84,19 @@ class commandline_Launcher:
         
         args = text.split(';')
         
-        command_name = args[0].lower()
+        command_name = args[0].strip().lower()
         
         def found(command):
+            
+            # 引数を取るコマンドを引数なしで実行しようとした場合は、すぐには実行せずに
+            # 引数の入力待ちにする。
+            # 例: "google" で Enter → 入力欄が "google;" になり、検索語の入力を待つ
+            if len(args)==1 and getattr( command, "needs_argument", False ):
+                name_text = args[0].strip()
+                commandline.setText( name_text + ";" )
+                commandline.setSelection( [ len(name_text)+1, len(name_text)+1 ] )
+                commandline.paint()
+                return
             
             info = ckit.CommandInfo()
             info.args = args[1:]
@@ -96,7 +106,7 @@ class commandline_Launcher:
             commandline.quit()
         
         for command in self.command_list:
-            if command[0].lower() == command_name:
+            if command[0].strip().lower() == command_name:
                 found(command[1])
                 return True
 

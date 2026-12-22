@@ -1410,6 +1410,12 @@ class MainWindow( ckit.TextWindow ):
             job_item.args = info.args
             ckit.JobQueue.defaultQueue().enqueue(job_item)
 
+        # 引数(%param%)を使うコマンドかどうか。
+        # コマンドラインで引数を省略したときに、引数の入力を促すために使う。
+        command_ShellExecute.needs_argument = ( "%param%" in (filename or "") or
+                                                "%param%" in (param or "") or
+                                                "%param%" in (directory or "") )
+
         return command_ShellExecute
 
     # 互換目的。廃止予定
@@ -1447,6 +1453,9 @@ class MainWindow( ckit.TextWindow ):
             job_item = ckit.JobItem( jobShellExecute, jobShellExecuteFinished )
             job_item.args = info.args
             ckit.JobQueue.defaultQueue().enqueue(job_item)
+
+        # 引数(%param%)を使うコマンドかどうか。
+        command_URL.needs_argument = ( "%param%" in url )
 
         return command_URL
 
